@@ -1,0 +1,6 @@
+[run]
+omit =
+    src/data/inspect_dataset.py
+    src/data/download_fsd50k_subset.py
+    src/data/hard_negatives.py
+    src/etl/*
