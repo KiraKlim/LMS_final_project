@@ -23,13 +23,8 @@ def load_data():
     logger.info("Загрузка данных из Enriched Layer...")
     df = pd.read_sql("SELECT * FROM enriched_layer.training_data", engine)
 
-    # PostgreSQL возвращает массивы как списки, превращаем их в numpy массивы
-    X_mean = np.vstack(df['mfcc_mean'].apply(np.array))
-    X_std = np.vstack(df['mfcc_std'].apply(np.array))
-    X_other = df[['spectral_centroid', 'spectral_rolloff', 'zcr', 'rms']].values
-
-    # Итоговая матрица признаков (20+20+4 = 44 признака)
-    X = np.hstack([X_mean, X_std, X_other])
+    # Новый код (V2): Все 120 признаков теперь лежат в колонке mfcc_mean
+    X = np.vstack(df['mfcc_mean'].apply(np.array))
     y = df['is_drone'].astype(int).values
 
     return X, y
@@ -71,13 +66,10 @@ def main():
     evaluate_model("Baseline (LogReg)", baseline, X_test_sc, y_test)
     logger.info(f"Время: {time.time() - t0:.1f} сек")
 
-    # ==========================================
-    # 3.2 ЭКСПЕРИМЕНТЫ С АЛГОРИТМАМИ
-    # ==========================================
 
     # 1. Random Forest
     logger.info("\nОбучение Random Forest (на подвыборке для скорости)...")
-    # Берем 30% трейна, чтобы RF не учился 2 часа
+
     idx = np.random.choice(len(X_train), int(len(X_train) * 0.3), replace=False)
     t0 = time.time()
     rf = RandomForestClassifier(n_estimators=100, max_depth=15, class_weight='balanced', n_jobs=-1, random_state=42)
@@ -85,7 +77,6 @@ def main():
     evaluate_model("Random Forest", rf, X_test, y_test)
     logger.info(f"Время: {time.time() - t0:.1f} сек")
 
-    # 2. HistGradientBoosting (Аналог LightGBM от scikit-learn, очень быстрый)
     logger.info("\nОбучение HistGradientBoosting...")
     t0 = time.time()
     hgb = HistGradientBoostingClassifier(max_iter=200, learning_rate=0.1, random_state=42)
@@ -93,7 +84,6 @@ def main():
     evaluate_model("HistGradientBoosting", hgb, X_test, y_test)
     logger.info(f"Время: {time.time() - t0:.1f} сек")
 
-    # 3. MLP (Нейросеть)
     logger.info("\nОбучение MLP (Neural Network)...")
     t0 = time.time()
     # Два скрытых слоя
@@ -102,17 +92,13 @@ def main():
     evaluate_model("MLP (Neural Net)", mlp, X_test_sc, y_test)
     logger.info(f"Время: {time.time() - t0:.1f} сек")
 
-    # ==========================================
-    # 3.2 ПОДБОР ГИПЕРПАРАМЕТРОВ (на примере HGB)
-    # ==========================================
-    logger.info("\nПодбор гиперпараметров для HistGradientBoosting (RandomizedSearchCV)...")
-    # Ищем по сетке параметров, 3-fold CV, 5 итераций (чтобы быстро)
+    logger.info("Подбор гиперпараметров для HistGradientBoosting (RandomizedSearchCV)...")
+
     param_dist = {
         'learning_rate': [0.01, 0.1, 0.2],
         'max_iter': [100, 200, 300],
         'max_depth': [None, 10, 20]
     }
-    # Берем кусочек данных для CV, чтобы не ждать вечность
     search_idx = np.random.choice(len(X_train), 20000, replace=False)
 
     search = RandomizedSearchCV(
@@ -128,12 +114,8 @@ def main():
     best_hgb.fit(X_train, y_train)
     evaluate_model("Best HistGradientBoosting", best_hgb, X_test, y_test)
 
-    # ==========================================
-    # 3.3 СОХРАНЕНИЕ ФИНАЛЬНОЙ МОДЕЛИ
-    # ==========================================
-    logger.info("\nСохранение артефактов...")
-    # Предположим, лучшей оказалась HGB или LogReg.
-    # (Если LogReg лучше по F1, сохраняйте её, тут для примера сохраняем HGB, так как она обычно быстрее и точнее на аудио)
+    logger.info("Сохранение артефактов...")
+
     final_model = best_hgb
 
     from src.config import PROJECT_ROOT

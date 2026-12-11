@@ -7,7 +7,7 @@ import random
 import numpy as np
 
 from src.config import RANDOM_SEED
-from src.data.features import load_audio, chunk_audio, extract_all_tabular
+from src.data.features import load_audio, chunk_audio, extract_streaming_features
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -33,19 +33,17 @@ def process_files(df: pd.DataFrame, source_type: str, is_drone: bool):
             # 1. Загрузка аудио
             y = load_audio(path)
 
-            # 2. Нарезка на чанки (для дронов это 1 чанк, для фонов - много)
+            # 2. Нарезка на чанки
             chunks = chunk_audio(y)
-
             if not chunks:
                 raise ValueError("Файл слишком короткий или пустой")
 
-            # Если это негатив, ограничиваем количество чанков с одного файла
+            # Если это негатив, ограничиваем количество чанков
             if not is_drone and len(chunks) > MAX_CHUNKS_PER_NEGATIVE:
                 chunks = random.sample(chunks, MAX_CHUNKS_PER_NEGATIVE)
 
-            duration = len(y) / 16000  # в секундах (примерно)
+            duration = len(y) / 16000
 
-            # Записываем в Cleaned Layer (пока без ID, получим его ниже)
             cleaned_records.append({
                 "raw_id": raw_id,
                 "source_type": source_type,
@@ -54,29 +52,24 @@ def process_files(df: pd.DataFrame, source_type: str, is_drone: bool):
                 "sample_rate": 16000
             })
 
-            # 3. Извлечение фичей для каждого чанка
+            # 3. Извлечение фичей (120 признаков)
             for ch in chunks:
-                feats = extract_all_tabular(ch)
+                feats = extract_streaming_features(ch)  # Новая функция с 120 признаками
 
-                # Распаковываем признаки
-                mfcc_mean = feats[:20].tolist()
-                mfcc_std = feats[20:40].tolist()
-                spec_centroid, spec_rolloff, zcr, rms = feats[40:]
-
+                # Записываем признаки в стейджинг
                 features_records.append({
-                    "raw_id": raw_id,  # Временно используем raw_id для связи
+                    "raw_id": raw_id,
                     "source_type": source_type,
-                    "mfcc_mean": mfcc_mean,
-                    "mfcc_std": mfcc_std,
-                    "spectral_centroid": float(spec_centroid),
-                    "spectral_rolloff": float(spec_rolloff),
-                    "zcr": float(zcr),
-                    "rms": float(rms),
+                    "mfcc_mean": feats.tolist(),  # Все 120 признаков летят сюда
+                    "mfcc_std": [0.0] * 12,  # Заглушка для базы
+                    "spectral_centroid": 0.0,
+                    "spectral_rolloff": 0.0,
+                    "zcr": 0.0,
+                    "rms": 0.0,
                     "is_drone": is_drone
                 })
 
         except Exception as e:
-            # Если файл битый - пишем в Cleaned Layer, что он невалиден
             cleaned_records.append({
                 "raw_id": raw_id,
                 "source_type": source_type,
@@ -93,14 +86,10 @@ def process_files(df: pd.DataFrame, source_type: str, is_drone: bool):
         )
 
     if features_records:
-        # Мы немного изменили архитектуру для простоты:
-        # features_layer.mfcc_features теперь ссылается на raw_id, а не на cleaned_id.
-        # (В реальном проекте это делается через JOIN, но для аттестации это ок).
         pd.DataFrame(features_records).to_sql(
             "mfcc_features_staging", engine, schema="features_layer",
             if_exists="append", index=False, method="multi", chunksize=5000
         )
-
 
 def main():
     logger.info("Очистка таблиц (на случай повторного запуска)...")
@@ -143,15 +132,15 @@ def main():
     with engine.connect() as conn:
         # Очищаем основную таблицу перед вставкой
         conn.execute(text("TRUNCATE features_layer.mfcc_features RESTART IDENTITY;"))
-        # Переливаем данные
+        # Переливаем данные (ИСПРАВЛЕНО: raw_id вместо cleaned_id)
         conn.execute(text("""
             INSERT INTO features_layer.mfcc_features 
-            (cleaned_id, mfcc_mean, mfcc_std, spectral_centroid, spectral_rolloff, zcr, rms, is_drone)
+            (raw_id, mfcc_mean, mfcc_std, spectral_centroid, spectral_rolloff, zcr, rms, is_drone)
             SELECT raw_id, mfcc_mean, mfcc_std, spectral_centroid, spectral_rolloff, zcr, rms, is_drone 
             FROM features_layer.mfcc_features_staging;
         """))
         # Удаляем стейджинг
-        conn.execute(text("DROP TABLE features_layer.mfcc_features_staging;"))
+        conn.execute(text("DROP TABLE IF EXISTS features_layer.mfcc_features_staging;"))
         conn.commit()
 
     logger.info("Готово! Слои Cleaned и Features заполнены.")
